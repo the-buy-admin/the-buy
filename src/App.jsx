@@ -421,6 +421,16 @@ function compareBrandsForDisplay(a, b) {
   return normalizeBrandForSort(a.name).localeCompare(normalizeBrandForSort(b.name));
 }
 
+// Turns free-text (a brand name, etc.) into something safe to use as a
+// filename: any run of characters that isn't a letter or number (in any
+// script - spaces, periods, +/&/,/', full-width symbols, filesystem-illegal
+// characters, all of it) collapses to a single underscore, then leading/
+// trailing underscores are trimmed. Only letters, digits, and underscores
+// can survive, so the result is always filename-safe on every OS.
+function sanitizeForFilename(str) {
+  return (str || "").trim().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
+}
+
 function seedMasters() {
   return {
     currencies: DEFAULT_CURRENCIES,
@@ -2370,7 +2380,29 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
 
         <div className="bbp-orderactions bbp-noprint">
           <button className="bbp-btn" onClick={handleDownloadXLSX}>Download Excel (.xlsx)</button>
-          <button className="bbp-btn bbp-btn--ghost" onClick={async () => { await issuePoNumber(); window.print(); }}>Save as PDF</button>
+          <button
+            className="bbp-btn bbp-btn--ghost"
+            onClick={async () => {
+              await issuePoNumber();
+              // Most browsers' print dialog suggests document.title (with
+              // ".pdf" appended) as the default filename for "Save as PDF" -
+              // there's no other way to hand the browser a filename here,
+              // since this isn't a programmatic PDF export. Restored right
+              // after print() returns (which blocks until the dialog closes)
+              // so the tab's title doesn't stay changed afterward.
+              const seasonShort = season ? `${String(season.year % 100).padStart(2, "0")}${season.type}` : "";
+              const brandPart = sanitizeForFilename(brand?.name) || "Brand";
+              const originalTitle = document.title;
+              document.title = `Purchase_Order_Submission_-_T_O_Kochi__Japan${seasonShort}_${brandPart}`;
+              try {
+                window.print();
+              } finally {
+                document.title = originalTitle;
+              }
+            }}
+          >
+            Save as PDF
+          </button>
         </div>
 
         <div className="bbp-exportpreview">
