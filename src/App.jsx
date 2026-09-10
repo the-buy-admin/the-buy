@@ -2248,7 +2248,9 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
       }),
       { units: 0, wsp: 0, wsplb: 0, erp: 0 }
     );
-    const currencyLabel = exportOrders[0]?.currency || brand?.currency || "EUR";
+    // Follow the brand's current Setup currency, not the value frozen onto
+    // each order at creation time (same rule as the Orders list).
+    const currencyLabel = brand?.currency || exportOrders[0]?.currency || "EUR";
     const accCols = ["acc1", "acc2", "acc3", "acc4"].filter((key) =>
       exportOrders.some((o) => (o[key] && o[key].trim()) || o["img" + key.charAt(0).toUpperCase() + key.slice(1)])
     );
@@ -2387,18 +2389,31 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
               // Most browsers' print dialog suggests document.title (with
               // ".pdf" appended) as the default filename for "Save as PDF" -
               // there's no other way to hand the browser a filename here,
-              // since this isn't a programmatic PDF export. Restored right
-              // after print() returns (which blocks until the dialog closes)
-              // so the tab's title doesn't stay changed afterward.
+              // since this isn't a programmatic PDF export.
+              //
+              // window.print() is NOT guaranteed to block until the dialog
+              // closes (it doesn't here, at least with "Microsoft Print to
+              // PDF" as the destination) - restoring the title right after
+              // calling it was resetting document.title before the OS print
+              // dialog ever read it, so the filename field never actually
+              // changed. Wait for the "afterprint" event instead (fires once
+              // the print flow - saved or canceled - actually finishes),
+              // with a timeout fallback in case some browser/destination
+              // combination never fires it.
               const seasonShort = season ? `${String(season.year % 100).padStart(2, "0")}${season.type}` : "";
               const brandPart = sanitizeForFilename(brand?.name) || "Brand";
               const originalTitle = document.title;
               document.title = `Purchase_Order_Submission_-_T_O_Kochi__Japan${seasonShort}_${brandPart}`;
-              try {
-                window.print();
-              } finally {
+              let restored = false;
+              const restoreTitle = () => {
+                if (restored) return;
+                restored = true;
                 document.title = originalTitle;
-              }
+                window.removeEventListener("afterprint", restoreTitle);
+              };
+              window.addEventListener("afterprint", restoreTitle);
+              setTimeout(restoreTitle, 10000);
+              window.print();
             }}
           >
             Save as PDF
@@ -2465,16 +2480,17 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                       return { key, label: `Accessories ${key.slice(3)}`, img: imgs[imgKey], text: o[key] };
                     }),
                   ];
+                  const cur = currencyLabel; // brand's current Setup currency, not the order's frozen one
                   const pricingItems = [
-                    { key: "wsp", label: "WSP", value: o.wsp ? `${o.currency === "JPY" ? "¥" : o.currency + " "}${fmt2(o.wsp)}` : "—" },
-                    { key: "totalwsp", label: "Total WSP", value: o.totalWSP ? `${o.currency === "JPY" ? "¥" : o.currency + " "}${fmt2(o.totalWSP)}` : "—" },
+                    { key: "wsp", label: "WSP", value: o.wsp ? `${cur === "JPY" ? "¥" : cur + " "}${fmt2(o.wsp)}` : "—" },
+                    { key: "totalwsp", label: "Total WSP", value: o.totalWSP ? `${cur === "JPY" ? "¥" : cur + " "}${fmt2(o.totalWSP)}` : "—" },
                     visibleCols.erp && { key: "erp", label: "TTL ERP", value: o.erp ? `¥${fmtJPY(o.erp)}` : "—" },
                     visibleCols.rate && { key: "rate", label: "Rate", value: o.exrate || "—" },
                     visibleCols.cost && { key: "cost", label: "Cost %", value: o.costPct ? `${o.costPct}%` : "—" },
                   ].filter(Boolean);
                   const retailItems = [
                     visibleCols.rp && { key: "rp", label: "RP", value: o.rp ? `¥${fmtJPY(o.rp)}` : "—" },
-                    visibleCols.wsplb && { key: "wsplb", label: "Total WSP+IPC", value: o.totalWSPLB ? `${o.currency === "JPY" ? "¥" : o.currency + " "}${fmt2(o.totalWSPLB)}` : "—" },
+                    visibleCols.wsplb && { key: "wsplb", label: "Total WSP+IPC", value: o.totalWSPLB ? `${cur === "JPY" ? "¥" : cur + " "}${fmt2(o.totalWSPLB)}` : "—" },
                     visibleCols.markup && { key: "markup", label: "Mark Up", value: o.markup ? `${o.markup.toFixed(2)}x` : "—" },
                   ].filter(Boolean);
 
@@ -2929,6 +2945,12 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
         <div className="bbp-ordlist">
           {visibleOrders.map((o) => {
             const imgs = listImages[o.id] || {};
+            // Currency shown follows the brand's *current* Setup value, not
+            // the currency frozen onto the order when it was created - so
+            // switching a brand to JPY in Setup flips its existing orders'
+            // WSP display too (the stored number is left as typed; only the
+            // symbol / JPY-conversion switch changes).
+            const brandCur = brandMap[o.brandId]?.currency || o.currency;
             const orderSizeList = trimSizeRangeToOrdered(getOrderSizeList(o, sizeSystems), o.sizes);
             const swatchSlots = [
               { key: "fabric", label: "Main Fabric", img: imgs.imgFabric, text: o.fabric },
@@ -3005,11 +3027,11 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                       <div className="bbp-ordlcard-collabel">Pricing</div>
                       <div className="bbp-ordlcard-numitem">
                         <span>WSP</span>
-                        <strong>{o.wsp ? `${o.currency === "JPY" ? "¥" : o.currency + " "}${fmtJPY(o.wsp)}` : "—"}</strong>
+                        <strong>{o.wsp ? `${brandCur === "JPY" ? "¥" : brandCur + " "}${fmtJPY(o.wsp)}` : "—"}</strong>
                       </div>
                       <div className="bbp-ordlcard-numitem">
-                        <span>Total WSP ({o.currency})</span>
-                        <strong>{o.totalWSP ? `${o.currency === "JPY" ? "¥" : o.currency + " "}${fmtJPY(o.totalWSP)}` : "—"}</strong>
+                        <span>Total WSP ({brandCur})</span>
+                        <strong>{o.totalWSP ? `${brandCur === "JPY" ? "¥" : brandCur + " "}${fmtJPY(o.totalWSP)}` : "—"}</strong>
                       </div>
                       <div className="bbp-ordlcard-numitem">
                         <span>Total RP (JPY)</span>
@@ -3031,7 +3053,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                         <span>Total WSP+IPC (JPY)</span>
                         <strong>
                           {o.totalWSPLB
-                            ? `¥${fmtJPY(o.totalWSPLB * (o.currency === "JPY" ? 1 : (Number(o.exrate) || 0)))}`
+                            ? `¥${fmtJPY(o.totalWSPLB * (brandCur === "JPY" ? 1 : (Number(o.exrate) || 0)))}`
                             : "—"}
                         </strong>
                       </div>
