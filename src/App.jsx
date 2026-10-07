@@ -5,6 +5,8 @@ import {
 } from "recharts";
 import * as XLSX from "xlsx";
 import { SPLASH_MIN_MS } from "./lib/splashTiming.js";
+import { encryptLocal, decryptLocal } from "./lib/storage.js";
+import { putDraft, getDraft, clearDraft } from "./lib/draftStore.js";
 
 /* ------------------------------------------------------------------ */
 /* Constants & helpers                                                 */
@@ -1914,6 +1916,16 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
   const [filterBrandId, setFilterBrandId] = useState("");
   const [exportBrandId, setExportBrandId] = useState("");
   const [exportSeasonId, setExportSeasonId] = useState("");
+
+  // Unsaved-form draft, kept on this device (encrypted, IndexedDB) so work in
+  // progress - photos especially - survives iOS discarding a backgrounded tab,
+  // a reload, or a dropped connection mid-save. See lib/draftStore.js.
+  const [draftSavedAt, setDraftSavedAt] = useState(null);
+  const baselineRef = useRef(""); // snapshot of the form as opened, so untouched forms aren't drafted
+  const draftGenRef = useRef(0); // bumped on clear so an in-flight write can't resurrect a cleared draft
+  useEffect(() => {
+    getDraft().then((rec) => setDraftSavedAt(rec?.savedAt || null)).catch(() => {});
+  }, []);
   const [visibleCols, setVisibleCols] = useState({
     wsplb: true, erp: true, rp: true, rate: true, cost: true, markup: true, lts: true, memo: true,
   });
@@ -2123,14 +2135,16 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
     const currency = brand ? brand.currency : "EUR";
     const blank = blankOrderForm();
     const ipc = parseDefaultIpcPct(brand?.defaultIpcPct);
-    setForm({
+    const next = {
       ...blank,
       brandId: defaultBrandId,
       seasonId: seasonId || sortedSeasons[0]?.id || "",
       currency,
       exrate: DEFAULT_RATES[currency] || 165,
       afipcPct: ipc !== null ? ipc : blank.afipcPct,
-    });
+    };
+    setForm(next);
+    baselineRef.current = JSON.stringify({ editingId: null, form: next });
     setView("form");
   };
 
@@ -2139,8 +2153,10 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
   const startEdit = async (order) => {
     setLoadingEditId(order.id);
     const images = await loadOrderImages(order.id);
+    const next = { ...blankOrderForm(), ...order, ...images };
     setEditingId(order.id);
-    setForm({ ...blankOrderForm(), ...order, ...images });
+    setForm(next);
+    baselineRef.current = JSON.stringify({ editingId: order.id, form: next });
     setLoadingEditId(null);
     setView("form");
   };
@@ -2152,10 +2168,56 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
   const duplicateOrder = async (order) => {
     setLoadingEditId(order.id);
     const images = await loadOrderImages(order.id);
+    const next = { ...blankOrderForm(), ...order, ...images };
     setEditingId(null);
-    setForm({ ...blankOrderForm(), ...order, ...images });
+    setForm(next);
+    baselineRef.current = JSON.stringify({ editingId: null, form: next });
     setLoadingEditId(null);
     setView("form");
+  };
+
+  /* ---- unsaved-form draft (on-device, encrypted) ---- */
+  useEffect(() => {
+    if (view !== "form") return undefined;
+    const timer = setTimeout(async () => {
+      const gen = draftGenRef.current;
+      const snapshot = JSON.stringify({ editingId, form });
+      if (snapshot === baselineRef.current) return; // nothing entered yet
+      try {
+        const v = await encryptLocal(snapshot);
+        if (gen !== draftGenRef.current) return; // cleared while encrypting
+        const savedAt = Date.now();
+        await putDraft({ v, savedAt });
+        if (gen !== draftGenRef.current) { clearDraft().catch(() => {}); return; }
+        setDraftSavedAt(savedAt);
+      } catch { /* drafts are best-effort - never block the form */ }
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [view, form, editingId]);
+
+  const dropDraft = async () => {
+    draftGenRef.current += 1;
+    setDraftSavedAt(null);
+    try { await clearDraft(); } catch { /* nothing to clean up */ }
+  };
+
+  const restoreDraft = async () => {
+    try {
+      const rec = await getDraft();
+      const data = JSON.parse(await decryptLocal(rec.v));
+      // An edit draft for an order that has since been deleted becomes a new order.
+      const stillThere = data.editingId && orders.some((o) => o.id === data.editingId);
+      setEditingId(stillThere ? data.editingId : null);
+      setForm({ ...blankOrderForm(), ...data.form });
+      baselineRef.current = "";
+      setView("form");
+    } catch {
+      setModal({
+        type: "alert",
+        title: "Draft Unavailable",
+        message: "The saved draft could not be restored (it may have been saved under a different password). You can discard it from the list.",
+      });
+    }
   };
 
   const handleBrandChange = (brandId) => {
@@ -2209,6 +2271,10 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
       if (editingId) return prev.map((o) => (o.id === editingId ? record : o));
       return [...prev, record];
     });
+    // Only now - after the save above actually completed - is the on-device
+    // draft safe to drop. If that await hangs or the tab dies first, the draft
+    // is still there to restore.
+    dropDraft();
     setView("list");
   };
 
@@ -2515,7 +2581,16 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                             </div>
                           </div>
                           <div className="bbp-sizechiprow">
-                            {sizeCols.map((s) => {
+                            {(() => {
+                              // This order's own size run (same rule as the Orders list) -
+                              // not the union of every order's sizes, which put sizes the
+                              // order never used on every card. Any ordered size that isn't
+                              // in its size system's list (e.g. system changed afterwards)
+                              // is appended so the chips always add up to Total.
+                              const run = trimSizeRangeToOrdered(getOrderSizeList(o, sizeSystems), o.sizes);
+                              const extra = Object.keys(o.sizes || {}).filter((k) => Number(o.sizes[k]) > 0 && !run.includes(k));
+                              return extra.length ? [...run, ...sortSizeKeys(extra)] : run;
+                            })().map((s) => {
                               const qty = Number(o.sizes?.[s]) || 0;
                               return (
                                 <div className="bbp-sizechip" key={s}>
@@ -2895,7 +2970,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
 
         <div className="bbp-orderactions">
           <button className="bbp-btn" onClick={submitOrder}>{editingId ? "Update Order" : "Register Order"}</button>
-          <button className="bbp-btn bbp-btn--ghost" onClick={() => setView("list")}>Cancel</button>
+          <button className="bbp-btn bbp-btn--ghost" onClick={() => { dropDraft(); setView("list"); }}>Cancel</button>
         </div>
       </div>
     );
@@ -2938,6 +3013,19 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
           <button className="bbp-btn" onClick={startNew}>+ New Order</button>
         </div>
       </header>
+
+      {draftSavedAt && (
+        <div className="bbp-draftbanner">
+          <span>
+            Unsaved order draft from {new Date(draftSavedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+            {" "}(kept on this device - photos included)
+          </span>
+          <div className="bbp-draftbanner-actions">
+            <button className="bbp-btn" onClick={restoreDraft}>Restore</button>
+            <button className="bbp-btn bbp-btn--ghost" onClick={dropDraft}>Discard</button>
+          </div>
+        </div>
+      )}
 
       {visibleOrders.length === 0 ? (
         <div className="bbp-empty">No orders yet. Register one with “+ New Order”.</div>
@@ -4233,6 +4321,12 @@ function Style() {
       }
       .bbp-sizetotal { font-family: var(--font-mono); font-size: 12px; padding: 6px 12px; border: 1px solid var(--line); }
       .bbp-orderactions { display: flex; gap: 10px; margin-top: 4px; margin-bottom: 40px; }
+      .bbp-draftbanner {
+        display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+        border: 1px solid var(--ink); background: var(--surface); padding: 12px 16px; margin-bottom: 16px;
+        font-size: 12px; color: var(--ink);
+      }
+      .bbp-draftbanner-actions { display: flex; gap: 8px; }
       /* Hidden on desktop - the Pricing section's own computed row is
          already always in view there. Shown fixed-to-viewport on mobile
          only, see the media query below. */

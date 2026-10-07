@@ -155,6 +155,19 @@ export function isUnlocked() {
   return cryptoKey !== null;
 }
 
+// For data that is only ever kept on this device (e.g. unsaved-form drafts):
+// same session key as everything sent to Firebase, so nothing sits on the
+// device in plaintext, and a draft can only be read back after logging in
+// with the same password. Throws if called while locked.
+export async function encryptLocal(plain) {
+  if (!cryptoKey) throw new Error("Storage is locked");
+  return encryptString(plain);
+}
+export async function decryptLocal(b64) {
+  if (!cryptoKey) throw new Error("Storage is locked");
+  return decryptString(b64);
+}
+
 window.storage = {
   async get(key) {
     if (!cryptoKey) throw new Error("Storage is locked; log in first.");
