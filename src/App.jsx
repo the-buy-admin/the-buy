@@ -423,6 +423,14 @@ function compareBrandsForDisplay(a, b) {
   return normalizeBrandForSort(a.name).localeCompare(normalizeBrandForSort(b.name));
 }
 
+// Search key for the brand picker: more forgiving than the sort key - *every*
+// non-letter/number character (periods, spaces, "+", apostrophes, full-width
+// punctuation...) is dropped after NFKC folding and lowercasing, so typing
+// "ma" finds "m.a+" and "Ma+ Men's", and "liwan" finds "LIWAN  TOWELL".
+function normalizeBrandForSearch(text) {
+  return (text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
 // Turns free-text (a brand name, etc.) into something safe to use as a
 // filename: any run of characters that isn't a letter or number (in any
 // script - spaces, periods, +/&/,/', full-width symbols, filesystem-illegal
@@ -1523,10 +1531,13 @@ function TablePane({
                         <th className="bbp-yearstart-spacer" aria-hidden="true"></th>
                       </>
                     )}
-                    {halves.map(({ season }) => (
-                      <th key={season.id} colSpan={11} className="bbp-seasonhead-title">
-                        ■ {formatSeasonLabel(season, { upper: true })}
-                      </th>
+                    {halves.map(({ season }, idx) => (
+                      <React.Fragment key={season.id}>
+                        {idx > 0 && <th className="bbp-seasonspacer" aria-hidden="true"></th>}
+                        <th colSpan={11} className="bbp-seasonhead-title">
+                          ■ {formatSeasonLabel(season, { upper: true })}
+                        </th>
+                      </React.Fragment>
                     ))}
                   </React.Fragment>
                 );
@@ -1543,10 +1554,12 @@ function TablePane({
                         <th className="bbp-yearstart-spacer" aria-hidden="true"></th>
                       </>
                     )}
-                    {halves.map(({ season }) => {
+                    {halves.map(({ season }, idx) => {
                       const rates = currencyRateTables.get(season.id) || [];
                       return (
-                        <th key={season.id} colSpan={11} className="bbp-ratetable-cell">
+                        <React.Fragment key={season.id}>
+                        {idx > 0 && <th className="bbp-seasonspacer" aria-hidden="true"></th>}
+                        <th colSpan={11} className="bbp-ratetable-cell">
                           <div className="bbp-ratetable">
                             <div className="bbp-ratetable-row bbp-ratetable-head">
                               <span>Currency</span><span>Plan Rate</span><span>vs ¥</span><span>YoY</span>
@@ -1561,6 +1574,7 @@ function TablePane({
                             ))}
                           </div>
                         </th>
+                        </React.Fragment>
                       );
                     })}
                   </React.Fragment>
@@ -1598,6 +1612,7 @@ function TablePane({
                         </div>
                       </th>
                     )}
+                    {g.ss && g.fw && <th className="bbp-seasonspacer" aria-hidden="true"></th>}
                     {g.fw && (
                       <th colSpan={11} className="bbp-seasonhead-summarycell">
                         <div className="bbp-seasonhead-grid">
@@ -1623,7 +1638,7 @@ function TablePane({
                         <th className="bbp-yearstart-spacer" aria-hidden="true"></th>
                       </>
                     )}
-                    {halves.map(({ season }) => {
+                    {halves.map(({ season }, idx) => {
                       const meta = seasonYoyMeta(season);
                       const s = (key, label, extraClass = "", refFn) => (
                         <th
@@ -1637,11 +1652,12 @@ function TablePane({
                       );
                       return (
                         <React.Fragment key={season.id}>
+                          {idx > 0 && <th className="bbp-seasonspacer" aria-hidden="true"></th>}
                           {s("planLocal", <>Plan<br />Local Amt</>, "", (el) => { seasonHeaderRefs.current[season.id] = el; })}
                           {s("planRate", <>Plan<br />Rate</>)}
                           {s("planJPY", <>Plan<br />JPY</>)}
                           {s("planShare", <>Plan<br />Share</>, "bbp-th-groupend")}
-                          {s("actLocal", <>ACT<br />Local Amt</>)}
+                          {s("actLocal", <>ACT<br />Local Amt</>, "bbp-th-actstart")}
                           {s("actRate", <>ACT<br />Rate</>)}
                           {s("actJPY", <>ACT<br />JPY</>)}
                           {s("actShare", <>ACT<br />Share</>, "bbp-th-groupend")}
@@ -1689,12 +1705,14 @@ function TablePane({
                           <td className="bbp-yearstart-spacer" aria-hidden="true"></td>
                         </>
                       )}
-                      {halves.map(({ season, data, byBrand }) => {
+                      {halves.map(({ season, data, byBrand }, idx) => {
                         const raw = byBrand.get(brand.id);
-                        if (!raw) return <React.Fragment key={season.id} />;
+                        const seasonGap = idx > 0 ? <td className="bbp-seasonspacer" aria-hidden="true"></td> : null;
+                        if (!raw) return <React.Fragment key={season.id}>{seasonGap}</React.Fragment>;
                         const { isJPY, planShare, share, vsPlan, yoy, ...r } = decorateRow(raw, data);
                         return (
                           <React.Fragment key={season.id}>
+                            {seasonGap}
                             <td className="bbp-td-right">
                               <EditableNumber
                                 value={r.plan.local}
@@ -1717,7 +1735,7 @@ function TablePane({
                             <td className="bbp-td-jpy bbp-td-jpy--plan">¥{fmtJPY(r.planJPY)}</td>
                             <td className="bbp-td-num bbp-td-groupend">{fmtPct(planShare)}</td>
 
-                            <td className="bbp-td-right">
+                            <td className="bbp-td-right bbp-td-actstart">
                               {r.actualSource === "orders" ? (
                                 <span
                                   className="bbp-fromorders bbp-fromorders-boxed"
@@ -1779,14 +1797,15 @@ function TablePane({
                         <td className="bbp-yearstart-spacer" aria-hidden="true"></td>
                       </>
                     )}
-                    {halves.map(({ season, data }) => {
+                    {halves.map(({ season, data }, idx) => {
                       return (
                         <React.Fragment key={season.id}>
+                          {idx > 0 && <td className="bbp-seasonspacer" aria-hidden="true"></td>}
                           <td></td>
                           <td></td>
                           <td className="bbp-td-jpy bbp-td-jpy--plan">¥{fmtJPY(data.planTotal)}</td>
                           <td className="bbp-td-groupend">100%</td>
-                          <td></td>
+                          <td className="bbp-td-actstart"></td>
                           <td></td>
                           <td className="bbp-td-jpy bbp-td-jpy--actual">¥{fmtJPY(data.actualTotal)}</td>
                           <td className="bbp-td-groupend">100%</td>
@@ -1904,6 +1923,120 @@ function ImageDropZone({ label, value, onChange }) {
           <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => handleFile(e.target.files[0])} />
           <span>+ {label}</span>
         </label>
+      )}
+    </div>
+  );
+}
+
+// Type-to-filter brand picker (replaces the plain <select> everywhere a brand
+// is chosen). `brands` is whatever the caller wants selectable - the caller
+// decides about hidden brands; this component only searches and ranks them:
+// prefix matches first, then other substring matches, each in ABC order, and
+// the full ABC list when nothing is typed. Keyboard: Up/Down to move, Enter to
+// choose, Esc to close. `emptyLabel` adds a "no brand" row ("All Brands" /
+// "— Select Brand —") at the top of the unfiltered list.
+function BrandPicker({ brands, value, onChange, emptyLabel, placeholder = "Search brand…", ariaLabel = "Brand" }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const inputRef = useRef(null);
+  const listRef = useRef(null);
+
+  const selected = brands.find((b) => b.id === value) || null;
+  const q = normalizeBrandForSearch(query);
+
+  const rows = useMemo(() => {
+    const base = [...brands].sort(compareBrandsForDisplay);
+    if (!q) return emptyLabel ? [{ id: "", name: emptyLabel }, ...base] : base;
+    const prefix = [], contains = [];
+    base.forEach((b) => {
+      const n = normalizeBrandForSearch(b.name);
+      if (n.startsWith(q)) prefix.push(b);
+      else if (n.includes(q)) contains.push(b);
+    });
+    return [...prefix, ...contains];
+  }, [brands, q, emptyLabel]);
+
+  // Opening highlights the current choice; typing highlights the best match.
+  useEffect(() => {
+    if (!open) return;
+    const idx = rows.findIndex((r) => r.id === (value || ""));
+    setActive(!q && idx >= 0 ? idx : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, q]);
+
+  useEffect(() => {
+    const list = listRef.current, el = list?.children[active];
+    if (!open || !list || !el) return;
+    if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop;
+    else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight;
+    }
+  }, [active, open]);
+
+  const close = () => { setOpen(false); setQuery(""); };
+  const choose = (row) => {
+    onChange(row.id);
+    close();
+    inputRef.current?.blur();
+  };
+  const onKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      else setActive((a) => Math.min(a + 1, rows.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      else setActive((a) => Math.max(a - 1, 0));
+    } else if (e.key === "Enter") {
+      if (open) { e.preventDefault(); if (rows[active]) choose(rows[active]); }
+    } else if (e.key === "Escape") {
+      if (open) { e.preventDefault(); close(); inputRef.current?.blur(); }
+    }
+  };
+
+  const shownName = selected ? selected.name : (!value && emptyLabel ? emptyLabel : "");
+  return (
+    <div className="bbp-brandpicker">
+      <input
+        ref={inputRef}
+        className="bbp-brandpicker-input"
+        type="text"
+        role="combobox"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-autocomplete="list"
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="done"
+        value={open ? query : shownName}
+        placeholder={open ? (shownName || placeholder) : placeholder}
+        onFocus={(e) => { setQuery(""); setOpen(true); e.target.select(); }}
+        onChange={(e) => { setQuery(e.target.value); if (!open) setOpen(true); }}
+        onKeyDown={onKeyDown}
+        onBlur={close}
+      />
+      <span className="bbp-brandpicker-caret" aria-hidden="true">▾</span>
+      {open && (
+        // mousedown must not blur the input, or the list would close before the click lands.
+        <ul className="bbp-brandpicker-list" role="listbox" ref={listRef} onMouseDown={(e) => e.preventDefault()}>
+          {rows.length === 0 && <li className="bbp-brandpicker-none">No matching brand</li>}
+          {rows.map((r, i) => (
+            <li
+              key={r.id || "__empty"}
+              role="option"
+              aria-selected={r.id === (value || "")}
+              className={`bbp-brandpicker-item${i === active ? " is-active" : ""}${r.id === (value || "") ? " is-selected" : ""}`}
+              onMouseEnter={() => setActive(i)}
+              onClick={() => choose(r)}
+            >
+              {r.name}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -2400,9 +2533,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
           <div className="bbp-ordergrid bbp-ordergrid--3">
             <div className="bbp-field">
               <label>Brand</label>
-              <select className="bbp-select" value={exportBrandId} onChange={(e) => setExportBrandId(e.target.value)}>
-                {sortedBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <BrandPicker brands={sortedBrands} value={exportBrandId} onChange={setExportBrandId} />
             </div>
             <div className="bbp-field">
               <label>Season</label>
@@ -2710,13 +2841,12 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
           <div className="bbp-ordergrid bbp-ordergrid--4">
             <div className="bbp-field">
               <label>Brand</label>
-              <select
-                className="bbp-select" value={bulkBrandId}
-                onChange={(e) => { setBulkBrandId(e.target.value); setBulkParsedRows([]); setBulkFileName(""); }}
-              >
-                <option value="">— Select Brand —</option>
-                {sortedBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <BrandPicker
+                brands={sortedBrands}
+                value={bulkBrandId}
+                emptyLabel="— Select Brand —"
+                onChange={(id) => { setBulkBrandId(id); setBulkParsedRows([]); setBulkFileName(""); }}
+              />
             </div>
             <div className="bbp-field">
               <label>Season</label>
@@ -2812,9 +2942,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
           <div className="bbp-ordergrid bbp-ordergrid--3">
             <div className="bbp-field">
               <label>Brand</label>
-              <select className="bbp-select" value={form.brandId} onChange={(e) => handleBrandChange(e.target.value)}>
-                {brandFormOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <BrandPicker brands={brandFormOptions} value={form.brandId} onChange={handleBrandChange} />
             </div>
             <div className="bbp-field">
               <label>Season</label>
@@ -2984,10 +3112,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
           <h1 className="bbp-title">Order List</h1>
         </div>
         <div className="bbp-headctrls">
-          <select className="bbp-select" value={filterBrandId} onChange={(e) => setFilterBrandId(e.target.value)}>
-            <option value="">All Brands</option>
-            {brandFilterOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
+          <BrandPicker brands={brandFilterOptions} value={filterBrandId} emptyLabel="All Brands" onChange={setFilterBrandId} />
           <button
             className="bbp-btn bbp-btn--ghost"
             onClick={() => {
@@ -3668,14 +3793,12 @@ function MastersPane({
               <div className="bbp-tplcard-head">
                 <div className="bbp-field">
                   <label>Brand</label>
-                  <select
-                    className="bbp-select"
+                  <BrandPicker
+                    brands={sortedBrands}
                     value={tpl.brandId}
-                    onChange={(e) => updateImportTemplate(tpl.id, { brandId: e.target.value })}
-                  >
-                    <option value="">— Select Brand —</option>
-                    {sortedBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
+                    emptyLabel="— Select Brand —"
+                    onChange={(id) => updateImportTemplate(tpl.id, { brandId: id })}
+                  />
                 </div>
                 <button className="bbp-btn bbp-btn--ghost" onClick={() => removeImportTemplate(tpl.id)}>Delete</button>
               </div>
@@ -3958,6 +4081,33 @@ function Style() {
         font-family: var(--font-sans); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; padding: 9px 12px; border-radius: 0;
         border: 1px solid var(--line); background: var(--surface); color: var(--ink);
       }
+      /* Type-to-filter brand picker - looks like .bbp-select until opened.
+         Black/white only: the highlighted row is inverted, not tinted. */
+      .bbp-brandpicker { position: relative; display: inline-block; min-width: 230px; }
+      .bbp-field .bbp-brandpicker { display: block; width: 100%; }
+      .bbp-brandpicker-input {
+        width: 100%; box-sizing: border-box; border-radius: 0; margin: 0;
+        font-family: var(--font-sans); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+        padding: 9px 30px 9px 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+      }
+      .bbp-brandpicker-input::placeholder { color: var(--ink); opacity: 1; }
+      .bbp-brandpicker-input:focus { outline: none; border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+      .bbp-brandpicker-caret {
+        position: absolute; right: 11px; top: 50%; transform: translateY(-50%);
+        font-size: 10px; color: var(--ink); pointer-events: none;
+      }
+      .bbp-brandpicker-list {
+        position: absolute; left: 0; right: 0; top: 100%; z-index: 80; margin: -1px 0 0; padding: 0; list-style: none;
+        max-height: 280px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+        background: var(--surface); border: 1px solid var(--ink);
+      }
+      .bbp-brandpicker-item {
+        padding: 9px 12px; font-family: var(--font-sans); font-size: 12px; letter-spacing: 0.04em;
+        color: var(--ink); cursor: pointer; line-height: 1.3;
+      }
+      .bbp-brandpicker-item.is-selected { font-weight: 700; }
+      .bbp-brandpicker-item.is-active { background: var(--ink); color: var(--bg); }
+      .bbp-brandpicker-none { padding: 10px 12px; font-size: 12px; color: var(--ink); }
       .bbp-check { display: flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: 0.04em; color: var(--ink-soft); }
 
       /* Small top-right toolbar (Edit brands + season jump select) that
@@ -4047,6 +4197,26 @@ function Style() {
         width: 3px; min-width: 3px; max-width: 3px;
         padding: 0 !important; border: none !important; background: #000000 !important;
       }
+      /* Separation hierarchy, strongest to weakest:
+           year boundary   16px white column (+ 3px black bar)
+           season boundary  6px white column   <- SS | FW within a year
+           PLAN | ACT       2px rule           <- the groupend-style line below
+         The season gap is built exactly like the year gap (a real, borderless,
+         always-white column in every row, header through total row), just
+         narrower, so it reads as a lighter version of the same divider. */
+      .bbp-seasonspacer {
+        width: 6px; min-width: 6px; max-width: 6px;
+        padding: 0 !important; border: none !important; background: var(--surface) !important;
+      }
+      /* PLAN | ACT: a 2px rule, same technique as .bbp-th-groupend/.bbp-td-groupend
+         (white on the black header, black on white data/total rows). The Plan Share
+         cell already carries the matching groupend border on its right; this puts
+         the same line on the ACT Local Amt cell's left edge too, so the line is still
+         drawn in every row even if one neighbour's border is dropped (border-collapse
+         merges the two into one shared edge, so it never doubles up). */
+      .bbp-table.bbp-table--ledger thead th.bbp-th-actstart { border-left: 2px solid var(--bg); }
+      .bbp-table.bbp-table--ledger tbody td.bbp-td-actstart,
+      .bbp-table.bbp-table--ledger tfoot td.bbp-td-actstart { border-left: 2px solid #000000; }
       .bbp-td-right { text-align: right; }
       .bbp-table { border-collapse: collapse; width: auto; font-size: 12px; }
       .bbp-table th, .bbp-table td {
@@ -4542,6 +4712,13 @@ function Style() {
         .bbp-orderformpane .bbp-sizerow { gap: 10px; }
         .bbp-orderformpane .bbp-sizecell input { width: 48px; font-size: 16px; padding: 10px 4px; }
         .bbp-ordpricebar { display: flex; }
+
+        /* Brand picker on phones: full width, 16px+ text so iOS Safari doesn't
+           zoom in when it gains focus, and tall rows that are easy to tap. */
+        .bbp-brandpicker { display: block; width: 100%; min-width: 0; }
+        .bbp-brandpicker-input { font-size: 16px; padding: 12px 34px 12px 14px; }
+        .bbp-brandpicker-list { max-height: 45vh; }
+        .bbp-brandpicker-item { padding: 14px 14px; font-size: 16px; }
 
         .bbp-mastersection-head { flex-wrap: wrap; gap: 10px; }
         .bbp-masterrow { flex-wrap: wrap; }
