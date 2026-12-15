@@ -162,6 +162,12 @@ function splitOrderImages(obj) {
 }
 
 async function saveOrderImages(id, images) {
+  // Drop anything that isn't a decodable image so a failed upload can't be
+  // persisted as a "photo" that renders broken everywhere.
+  images = { ...images };
+  ORDER_IMAGE_FIELDS.forEach((k) => {
+    if (images[k] && !isUsableImageDataUrl(images[k])) images[k] = null;
+  });
   const hasAny = ORDER_IMAGE_FIELDS.some((k) => images[k]);
   if (hasAny) {
     await window.storage.set(`order-img:${id}`, JSON.stringify(images), false);
@@ -271,9 +277,30 @@ function isHeicFile(file) {
   return false;
 }
 
+// A real JPEG of any useful size is well over 1KB as a data URL. When a canvas
+// can't be allocated (iOS Safari caps total canvas memory, and a session with
+// many photo uploads hits it), toDataURL() silently returns "data:," instead of
+// throwing - which used to get saved as the order's photo and render as a
+// broken image. Anything that fails this check is treated as a failed upload.
+const MIN_IMAGE_DATAURL_LENGTH = 1000;
+function isUsableImageDataUrl(v) {
+  return typeof v === "string" && v.startsWith("data:image/") && v.length >= MIN_IMAGE_DATAURL_LENGTH;
+}
+
 // Downscales an uploaded image before storing it (persistent storage has a
 // 5MB-per-key ceiling, and raw camera photos as base64 blow past that fast).
+// Retries once at a smaller size if the first attempt yields an unusable result.
 async function resizeImageFile(file, maxDim = 1200, quality = 0.85) {
+  try {
+    const out = await resizeImageFileOnce(file, maxDim, quality);
+    if (isUsableImageDataUrl(out)) return out;
+  } catch (err) { /* fall through to the smaller retry */ }
+  const retry = await resizeImageFileOnce(file, 800, 0.8);
+  if (!isUsableImageDataUrl(retry)) throw new Error("image could not be processed");
+  return retry;
+}
+
+async function resizeImageFileOnce(file, maxDim, quality) {
   if (isHeicFile(file)) {
     const heic2any = (await import("heic2any")).default;
     const converted = await heic2any({ blob: file, toType: "image/jpeg", quality });
@@ -287,13 +314,26 @@ async function resizeImageFile(file, maxDim = 1200, quality = 0.85) {
       img.onerror = () => reject(new Error("decode failed"));
       img.onload = () => {
         let { width, height } = img;
+        if (!width || !height) { reject(new Error("image has no size")); return; }
         if (width > height && width > maxDim) { height = Math.round(height * (maxDim / width)); width = maxDim; }
         else if (height > maxDim) { width = Math.round(width * (maxDim / height)); height = maxDim; }
         const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", quality));
+        try {
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("canvas unavailable");
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", quality));
+        } catch (err) {
+          reject(err);
+        } finally {
+          // Free the canvas's backing memory right away instead of waiting for
+          // GC - on iOS, leftover canvases from earlier uploads are what push
+          // later ones over the memory cap.
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       };
       img.src = reader.result;
     };
@@ -1895,16 +1935,44 @@ function DashboardPane({ trend, brandBreakdown, currentSeason, sortedSeasons, se
 function fmt2(n) {
   return (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+// <img> for a stored order photo. If the stored data can't be decoded (e.g. an
+// older upload that saved an empty "data:," value), shows a visible
+// "re-upload" placeholder instead of the browser's broken-image icon.
+function SafeImg({ src, onOpen, className }) {
+  const [broken, setBroken] = useState(!isUsableImageDataUrl(src));
+  useEffect(() => { setBroken(!isUsableImageDataUrl(src)); }, [src]);
+  if (broken) {
+    return <div className="bbp-imgbroken">Photo unavailable<br />Please re-upload</div>;
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      className={className}
+      onError={() => setBroken(true)}
+      onClick={onOpen ? () => onOpen(src) : undefined}
+    />
+  );
+}
+
 function ImageDropZone({ label, value, onChange }) {
   const [dragOver, setDragOver] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const handleFile = async (file) => {
     if (!file) return;
     const looksLikeImage = file.type.startsWith("image/") || isHeicFile(file);
-    if (!looksLikeImage) return;
+    if (!looksLikeImage) { setError("Not an image"); return; }
+    setError("");
+    setBusy(true);
     try {
       const dataUrl = await resizeImageFile(file);
       onChange(dataUrl);
-    } catch (err) { /* ignore unreadable file */ }
+    } catch (err) {
+      setError("Couldn't load - try again");
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div
@@ -1915,13 +1983,13 @@ function ImageDropZone({ label, value, onChange }) {
     >
       {value ? (
         <>
-          <img src={value} className="bbp-imgzone-preview" alt={label} />
+          <SafeImg src={value} className="bbp-imgzone-preview" />
           <button type="button" className="bbp-imgzone-remove" onClick={() => onChange(null)}>×</button>
         </>
       ) : (
         <label className="bbp-imgzone-placeholder">
-          <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => handleFile(e.target.files[0])} />
-          <span>+ {label}</span>
+          <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => { handleFile(e.target.files[0]); e.target.value = ""; }} />
+          <span>{busy ? "Loading…" : error ? error : `+ ${label}`}</span>
         </label>
       )}
     </div>
@@ -2697,7 +2765,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                         <div className="bbp-ordlcard-tag">#{i + 1}</div>
                         {imgs.imgModel && (
                           <div className="bbp-ordlcard-img">
-                            <img src={imgs.imgModel} alt="" onClick={() => setLightbox(imgs.imgModel)} />
+                            <SafeImg src={imgs.imgModel} onOpen={setLightbox} />
                           </div>
                         )}
                       </div>
@@ -2747,7 +2815,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                                   <div className="bbp-ordlcard-swatch" key={s.key}>
                                     {s.img && (
                                       <div className="bbp-ordlcard-swatch-img">
-                                        <img src={s.img} alt="" onClick={() => setLightbox(s.img)} />
+                                        <SafeImg src={s.img} onOpen={setLightbox} />
                                       </div>
                                     )}
                                     {(s.text || s.img) && (
@@ -3178,7 +3246,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                   <div className="bbp-ordlcard-tag">・{o.item}</div>
                   {imgs.imgModel && (
                     <div className="bbp-ordlcard-img">
-                      <img src={imgs.imgModel} alt="" onClick={() => setLightbox(imgs.imgModel)} />
+                      <SafeImg src={imgs.imgModel} onOpen={setLightbox} />
                     </div>
                   )}
                 </div>
@@ -3221,7 +3289,7 @@ function OrdersPane({ masters, sortedSeasons, orders, setOrders, seasonId, setSe
                             <div className="bbp-ordlcard-swatch" key={s.key}>
                               {s.img && (
                                 <div className="bbp-ordlcard-swatch-img">
-                                  <img src={s.img} alt="" onClick={() => setLightbox(s.img)} />
+                                  <SafeImg src={s.img} onOpen={setLightbox} />
                                 </div>
                               )}
                               {(s.text || s.img) && (
@@ -4478,6 +4546,11 @@ function Style() {
         text-align: center; padding: 4px;
       }
       .bbp-imgzone-preview { width: 100%; height: 100%; object-fit: cover; }
+      .bbp-imgbroken {
+        width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+        text-align: center; padding: 6px; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase;
+        color: var(--ink-soft); background: var(--bg); line-height: 1.5;
+      }
       .bbp-imgzone-remove {
         position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border: none;
         background: var(--ink); color: var(--bg); font-size: 11px; line-height: 1; cursor: pointer;
